@@ -6,41 +6,125 @@ import java.time.format.*;
 class Donor {
     String name;
     String bloodGroup;
-    String date;     // original date string DD/MM/YYYY
-    String time;     // original time string (user input)
+    String date;     // DD/MM/YYYY
+    String time;     // time string (user input)
     int priority;    // 1 = urgent, 2 = normal
     LocalDateTime dateTime; // normalized date+time for sorting
     String registeredAt;    // readable registration timestamp
 
     Donor(String name, String bloodGroup, String date, String time, int priority, LocalDateTime dateTime) {
+        this(name, bloodGroup, date, time, priority, dateTime,
+                LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")));
+    }
+
+    Donor(String name, String bloodGroup, String date, String time, int priority, LocalDateTime dateTime, String registeredAt) {
         this.name = name;
         this.bloodGroup = bloodGroup;
         this.date = date;
         this.time = time;
         this.priority = priority;
         this.dateTime = dateTime;
-        this.registeredAt = LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"));
+        this.registeredAt = registeredAt;
     }
 }
 
 public class Main {
 
     static ArrayList<Donor> donors = new ArrayList<>();
+    static final String DATA_FILE = "donors.txt";
+    static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("d/M/yyyy");
+    static final DateTimeFormatter DATE_OUT_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    static final DateTimeFormatter TIME_24 = DateTimeFormatter.ofPattern("H:mm");
+    static final DateTimeFormatter TIME_12 = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH);
+    static final DateTimeFormatter DISPLAY = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
+
     // allowed blood groups
     static final Set<String> BLOOD_GROUPS = new HashSet<>(Arrays.asList(
             "A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"
     ));
 
+    static class DateTimeInput {
+        String dateStr;
+        String timeStr;
+        LocalDateTime dateTime;
+    }
+
     public static void main(String[] args) {
         Scanner sc = new Scanner(System.in);
+        loadFromFile();
         int choice = 0;
         do {
             System.out.println("\nBlood Donation Scheduling System");
             System.out.println("1. Add Donor");
             System.out.println("2. View Schedule");
-            System.out.println("3. Save to File");
-            System.out.println("4. Exit");
+            System.out.println("3. Search/Filter");
+            System.out.println("4. Edit Donor");
+            System.out.println("5. Remove Donor");
+            System.out.println("6. Save to File");
+            System.out.println("7. Exit");
             System.out.print("\nEnter choice: ");
+            if (!sc.hasNextInt()) {
+                sc.nextLine();
+                System.out.println("Please enter a number (1-7).");
+                continue;
+            }
+            choice = sc.nextInt();
+            sc.nextLine();
+            switch (choice) {
+                case 1: addDonor(sc); break;
+                case 2: viewSchedule(); break;
+                case 3: searchMenu(sc); break;
+                case 4: editDonor(sc); break;
+                case 5: removeDonor(sc); break;
+                case 6: saveToFile(); break;
+                case 7: System.out.println("Exiting system..."); break;
+                default: System.out.println("Invalid choice!");
+            }
+        } while (choice != 7);
+        sc.close();
+    }
+
+    static void addDonor(Scanner sc) {
+        String name = readNonEmpty(sc, "\nDonor Name: ");
+        String bloodGroup = readBloodGroup(sc);
+
+        DateTimeInput input = readDateTime(sc, null);
+        int priority = readPriority(sc);
+
+        Donor donor = new Donor(name, bloodGroup, input.dateStr, input.timeStr, priority, input.dateTime);
+        donors.add(donor);
+
+        System.out.println("Donor added successfully.");
+    }
+
+    static void viewSchedule() {
+        List<Donor> sorted = getSortedDonors();
+        if (sorted.isEmpty()) {
+            System.out.println("No donors scheduled.");
+            return;
+        }
+
+        printSchedule(sorted);
+
+        Donor next = sorted.get(0);
+        System.out.println("\nNext scheduled: " + next.name + " on " + next.dateTime.format(DISPLAY)
+                + " (" + next.bloodGroup + ", " + (next.priority == 1 ? "Urgent" : "Normal") + ")");
+    }
+
+    static void searchMenu(Scanner sc) {
+        if (donors.isEmpty()) {
+            System.out.println("No donors scheduled.");
+            return;
+        }
+
+        int choice = 0;
+        do {
+            System.out.println("\nSearch/Filter");
+            System.out.println("1. By Blood Group");
+            System.out.println("2. By Date");
+            System.out.println("3. By Priority");
+            System.out.println("4. Back");
+            System.out.print("Enter choice: ");
             if (!sc.hasNextInt()) {
                 sc.nextLine();
                 System.out.println("Please enter a number (1-4).");
@@ -49,129 +133,278 @@ public class Main {
             choice = sc.nextInt();
             sc.nextLine();
             switch (choice) {
-                case 1: addDonor(sc); break;
-                case 2: viewSchedule(); break;
-                case 3: saveToFile(); break;
-                case 4: System.out.println("Exiting system..."); break;
-                default: System.out.println("Invalid choice!");
+                case 1:
+                    String bloodGroup = readBloodGroup(sc);
+                    showFiltered(d -> d.bloodGroup.equals(bloodGroup));
+                    break;
+                case 2:
+                    LocalDate date = readDate(sc);
+                    showFiltered(d -> d.dateTime.toLocalDate().equals(date));
+                    break;
+                case 3:
+                    int priority = readPriority(sc);
+                    showFiltered(d -> d.priority == priority);
+                    break;
+                case 4:
+                    break;
+                default:
+                    System.out.println("Invalid choice!");
             }
         } while (choice != 4);
-        sc.close();
     }
 
-    static void addDonor(Scanner sc) {
-        System.out.print("\nDonor Name: ");
-        String name = sc.nextLine().trim();
-        while (name.isEmpty()) {
-            System.out.print("Name cannot be empty. Donor Name: ");
-            name = sc.nextLine().trim();
+    static void editDonor(Scanner sc) {
+        Donor donor = selectDonor(sc);
+        if (donor == null) {
+            return;
         }
 
-        // blood group validation
-        String bloodGroup;
+        System.out.println("\nEditing donor: " + donor.name);
+        if (confirm(sc, "Update name? (y/n): ")) {
+            donor.name = readNonEmpty(sc, "New Donor Name: ");
+        }
+
+        if (confirm(sc, "Update blood group? (y/n): ")) {
+            donor.bloodGroup = readBloodGroup(sc);
+        }
+
+        if (confirm(sc, "Update date/time? (y/n): ")) {
+            DateTimeInput input = readDateTime(sc, donor);
+            donor.date = input.dateStr;
+            donor.time = input.timeStr;
+            donor.dateTime = input.dateTime;
+        }
+
+        if (confirm(sc, "Update priority? (y/n): ")) {
+            donor.priority = readPriority(sc);
+        }
+
+        System.out.println("Donor updated successfully.");
+    }
+
+    static void removeDonor(Scanner sc) {
+        Donor donor = selectDonor(sc);
+        if (donor == null) {
+            return;
+        }
+        donors.remove(donor);
+        System.out.println("Donor removed.");
+    }
+
+    static void saveToFile() {
+        try (BufferedWriter bw = new BufferedWriter(new FileWriter(DATA_FILE))) {
+            DateTimeFormatter iso = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
+            for (Donor d : donors) {
+                bw.write(d.name + "," + d.bloodGroup + "," + d.dateTime.format(iso) + "," + d.priority
+                        + "," + d.registeredAt);
+                bw.newLine();
+            }
+            System.out.println("Data saved to " + DATA_FILE);
+        } catch (IOException e) {
+            System.out.println("File error.");
+        }
+    }
+
+    static void loadFromFile() {
+        File file = new File(DATA_FILE);
+        if (!file.exists()) {
+            return;
+        }
+        int loaded = 0;
+        try (BufferedReader br = new BufferedReader(new FileReader(file))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.trim().isEmpty()) {
+                    continue;
+                }
+                String[] parts = line.split(",");
+                if (parts.length < 4) {
+                    continue;
+                }
+                String name = parts[0].trim();
+                String bloodGroup = parts[1].trim().toUpperCase();
+                if (!BLOOD_GROUPS.contains(bloodGroup)) {
+                    continue;
+                }
+                LocalDateTime dateTime = LocalDateTime.parse(parts[2].trim());
+                int priority = Integer.parseInt(parts[3].trim());
+                String registeredAt = parts.length >= 5 ? parts[4].trim()
+                        : LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"));
+                String dateStr = dateTime.format(DATE_OUT_FMT);
+                String timeStr = dateTime.format(TIME_24);
+                donors.add(new Donor(name, bloodGroup, dateStr, timeStr, priority, dateTime, registeredAt));
+                loaded++;
+            }
+        } catch (IOException | DateTimeParseException | NumberFormatException e) {
+            System.out.println("Warning: could not fully load " + DATA_FILE + ".");
+            return;
+        }
+        if (loaded > 0) {
+            System.out.println("Loaded " + loaded + " donor(s) from " + DATA_FILE + ".");
+        }
+    }
+
+    static String readNonEmpty(Scanner sc, String prompt) {
+        System.out.print(prompt);
+        String value = sc.nextLine().trim();
+        while (value.isEmpty()) {
+            System.out.print("Value cannot be empty. " + prompt);
+            value = sc.nextLine().trim();
+        }
+        return value;
+    }
+
+    static String readBloodGroup(Scanner sc) {
         while (true) {
             System.out.print("Blood Group (A+, A-, B+, B-, AB+, AB-, O+, O-): ");
-            bloodGroup = sc.nextLine().trim().toUpperCase();
-            if (BLOOD_GROUPS.contains(bloodGroup)) break;
+            String bloodGroup = sc.nextLine().trim().toUpperCase();
+            if (BLOOD_GROUPS.contains(bloodGroup)) {
+                return bloodGroup;
+            }
             System.out.println("Invalid blood group. Try again.");
         }
+    }
 
-        // date input validation DD/MM/YYYY
-        String dateStr;
-        LocalDate datePart = null;
-        DateTimeFormatter dateFmt = DateTimeFormatter.ofPattern("d/M/yyyy");
+    static LocalDate readDate(Scanner sc) {
         while (true) {
             System.out.print("Donation Date (DD/MM/YYYY): ");
-            dateStr = sc.nextLine().trim();
+            String dateStr = sc.nextLine().trim();
             try {
-                datePart = LocalDate.parse(dateStr, dateFmt);
-                break;
+                return LocalDate.parse(dateStr, DATE_FMT);
             } catch (DateTimeParseException e) {
                 System.out.println("Invalid date format. Example: 05/09/2025");
             }
         }
+    }
 
-        // time input validation: accept "HH:mm" (24h) or "h:mm a" (12h with AM/PM)
-        String timeStr;
-        LocalTime timePart = null;
-        DateTimeFormatter t24 = DateTimeFormatter.ofPattern("H:mm");
-        DateTimeFormatter t12 = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH);
+    static LocalTime readTime(Scanner sc) {
         while (true) {
             System.out.print("Time Slot (e.g. 10:00 or 10:00 AM): ");
-            timeStr = sc.nextLine().trim().toUpperCase();
+            String timeStr = sc.nextLine().trim().toUpperCase();
             try {
-                // try 24-hour first
-                timePart = LocalTime.parse(timeStr, t24);
-                break;
+                return LocalTime.parse(timeStr, TIME_24);
             } catch (DateTimeParseException e1) {
                 try {
-                    // try 12-hour with AM/PM
-                    timePart = LocalTime.parse(timeStr, t12);
-                    break;
+                    return LocalTime.parse(timeStr, TIME_12);
                 } catch (DateTimeParseException e2) {
                     System.out.println("Invalid time format. Use 14:30 or 2:30 PM.");
                 }
             }
         }
+    }
 
-        // combine date and time
-        LocalDateTime dateTime = LocalDateTime.of(datePart, timePart);
+    static DateTimeInput readDateTime(Scanner sc, Donor ignore) {
+        while (true) {
+            LocalDate datePart = readDate(sc);
+            LocalTime timePart = readTime(sc);
+            LocalDateTime dateTime = LocalDateTime.of(datePart, timePart);
+            if (hasConflict(dateTime, ignore)) {
+                System.out.println("That time slot is already booked. Choose another date/time.");
+                continue;
+            }
+            DateTimeInput input = new DateTimeInput();
+            input.dateStr = datePart.format(DATE_OUT_FMT);
+            input.timeStr = timePart.format(TIME_24);
+            input.dateTime = dateTime;
+            return input;
+        }
+    }
 
-        // priority input (1 or 2)
-        int priority = 2;
+    static int readPriority(Scanner sc) {
         while (true) {
             System.out.print("Priority (1 = Urgent, 2 = Normal): ");
             String pInput = sc.nextLine().trim();
             if (pInput.equals("1") || pInput.equals("2")) {
-                priority = Integer.parseInt(pInput);
-                break;
-            } else {
-                System.out.println("Enter 1 or 2.");
+                return Integer.parseInt(pInput);
             }
+            System.out.println("Enter 1 or 2.");
         }
-
-        Donor donor = new Donor(name, bloodGroup, dateStr, timeStr, priority, dateTime);
-        donors.add(donor);
-
-        System.out.println("Donor added successfully.");
     }
 
-    static void viewSchedule() {
-        if (donors.isEmpty()) { System.out.println("No donors scheduled."); return; }
+    static boolean confirm(Scanner sc, String prompt) {
+        System.out.print(prompt);
+        String answer = sc.nextLine().trim().toLowerCase();
+        return answer.equals("y") || answer.equals("yes");
+    }
 
-        // sort: priority then date/time
-        donors.sort((d1, d2) -> {
+    static boolean hasConflict(LocalDateTime dateTime, Donor ignore) {
+        for (Donor d : donors) {
+            if (d != ignore && d.dateTime.equals(dateTime)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static List<Donor> getSortedDonors() {
+        List<Donor> sorted = new ArrayList<>(donors);
+        sorted.sort((d1, d2) -> {
             int p = Integer.compare(d1.priority, d2.priority);
             if (p != 0) return p;
             return d1.dateTime.compareTo(d2.dateTime);
         });
+        return sorted;
+    }
 
-        DateTimeFormatter outFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
-        System.out.println("\nDonation Schedule (Total: " + donors.size() + ")");
+    static void printSchedule(List<Donor> sorted) {
+        System.out.println("\nDonation Schedule (Total: " + sorted.size() + ")");
         System.out.println("No  | Name                | Blood | Date & Time       | Priority | Registered");
         System.out.println("----+---------------------+-------+-------------------+----------+----------------");
         int idx = 1;
-        for (Donor d : donors) {
+        for (Donor d : sorted) {
             String pri = (d.priority == 1) ? "Urgent" : "Normal";
             System.out.printf("%-3d | %-19s | %-5s | %-17s | %-8s | %-16s%n",
-                    idx++, d.name, d.bloodGroup, d.dateTime.format(outFmt), pri, d.registeredAt);
+                    idx++, d.name, d.bloodGroup, d.dateTime.format(DISPLAY), pri, d.registeredAt);
         }
-
-        // show next scheduled donor (first in sorted list)
-        Donor next = donors.get(0);
-        System.out.println("\nNext scheduled: " + next.name + " on " + next.dateTime.format(outFmt)
-                + " (" + next.bloodGroup + ", " + (next.priority==1 ? "Urgent" : "Normal") + ")");
     }
 
-    static void saveToFile() {
-        try (FileWriter fw = new FileWriter("donors.txt")) {
-            DateTimeFormatter iso = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
-            for (Donor d : donors) {
-                fw.write(d.name + "," + d.bloodGroup + "," + d.dateTime.format(iso) + "," + d.priority + "\n");
+    static void showFiltered(Filter filter) {
+        List<Donor> filtered = new ArrayList<>();
+        for (Donor d : donors) {
+            if (filter.matches(d)) {
+                filtered.add(d);
             }
-            System.out.println("Data saved to donors.txt");
-        } catch (IOException e) {
-            System.out.println("File error.");
+        }
+        if (filtered.isEmpty()) {
+            System.out.println("No matching donors.");
+            return;
+        }
+        List<Donor> sorted = new ArrayList<>(filtered);
+        sorted.sort((d1, d2) -> {
+            int p = Integer.compare(d1.priority, d2.priority);
+            if (p != 0) return p;
+            return d1.dateTime.compareTo(d2.dateTime);
+        });
+        printSchedule(sorted);
+    }
+
+    interface Filter {
+        boolean matches(Donor donor);
+    }
+
+    static Donor selectDonor(Scanner sc) {
+        List<Donor> sorted = getSortedDonors();
+        if (sorted.isEmpty()) {
+            System.out.println("No donors scheduled.");
+            return null;
+        }
+        printSchedule(sorted);
+        while (true) {
+            System.out.print("Select donor number (or 0 to cancel): ");
+            if (!sc.hasNextInt()) {
+                sc.nextLine();
+                System.out.println("Please enter a number.");
+                continue;
+            }
+            int selection = sc.nextInt();
+            sc.nextLine();
+            if (selection == 0) {
+                return null;
+            }
+            if (selection >= 1 && selection <= sorted.size()) {
+                return sorted.get(selection - 1);
+            }
+            System.out.println("Invalid selection.");
         }
     }
 }
